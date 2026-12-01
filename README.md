@@ -30,6 +30,13 @@ All changes are also available as a single unified patch in [`h616-h618-cedrus-h
 
 ## Build & Test
 
+### Arch Linux ARM / Omarchy (DKMS package)
+```bash
+git clone https://github.com/Klebiano/sunxi-cedrus-h616-enc.git
+cd sunxi-cedrus-h616-enc/pkgbuild
+makepkg -si
+```
+
 ### Out-of-tree build
 ```bash
 cd driver
