@@ -7,8 +7,10 @@
  */
 
 #include <linux/types.h>
+#include <linux/version.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-event.h>
+#include <media/v4l2-fh.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-mem2mem.h>
 
@@ -16,6 +18,17 @@
 #include "cedrus_context.h"
 #include "cedrus_engine.h"
 #include "cedrus_proc.h"
+
+static inline struct cedrus_context *cedrus_file2ctx(struct file *file)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	return container_of(file_to_v4l2_fh(file), struct cedrus_context,
+			    v4l2.fh);
+#else
+	return container_of(file->private_data, struct cedrus_context,
+			    v4l2.fh);
+#endif
+}
 
 /* Context */
 
@@ -316,9 +329,7 @@ static int cedrus_proc_querycap(struct file *file, void *private,
 static int cedrus_proc_enum_fmt(struct file *file, void *private,
 				struct v4l2_fmtdesc *fmtdesc)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	struct cedrus_proc *proc = ctx->proc;
 	unsigned int format_type = cedrus_proc_format_type(proc, fmtdesc->type);
 	unsigned int index = 0;
@@ -354,9 +365,7 @@ static int cedrus_proc_enum_fmt(struct file *file, void *private,
 static int cedrus_proc_g_fmt(struct file *file, void *private,
 			     struct v4l2_format *format)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	unsigned int format_type =
 		cedrus_proc_format_type(ctx->proc, format->type);
 
@@ -371,9 +380,7 @@ static int cedrus_proc_g_fmt(struct file *file, void *private,
 static int cedrus_proc_s_fmt(struct file *file, void *private,
 			     struct v4l2_format *format)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	unsigned int format_type =
 		cedrus_proc_format_type(ctx->proc, format->type);
 	bool dynamic = cedrus_proc_format_dynamic_check(ctx, format);
@@ -416,9 +423,7 @@ static int cedrus_proc_s_fmt(struct file *file, void *private,
 static int cedrus_proc_try_fmt(struct file *file, void *private,
 			       struct v4l2_format *format)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	unsigned int format_type =
 		cedrus_proc_format_type(ctx->proc, format->type);
 
@@ -431,9 +436,7 @@ static int cedrus_proc_try_fmt(struct file *file, void *private,
 static int cedrus_proc_enum_framesizes(struct file *file, void *private,
 				       struct v4l2_frmsizeenum *frmsizeenum)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	struct cedrus_proc *proc = ctx->proc;
 	u32 pixelformat = frmsizeenum->pixel_format;
 	const struct cedrus_engine *engine;
@@ -498,9 +501,7 @@ static int cedrus_proc_enum_frameintervals(struct file *file, void *private,
 static int cedrus_proc_g_selection(struct file *file, void *private,
 				   struct v4l2_selection *selection)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	unsigned int format_type =
 		cedrus_proc_format_type(ctx->proc, selection->type);
 	struct v4l2_pix_format *pix_format =
@@ -528,9 +529,7 @@ static int cedrus_proc_g_selection(struct file *file, void *private,
 static int cedrus_proc_s_selection(struct file *file, void *private,
 				   struct v4l2_selection *selection)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	unsigned int format_type =
 		cedrus_proc_format_type(ctx->proc, selection->type);
 	struct v4l2_pix_format *pix_format =
@@ -563,9 +562,7 @@ static int cedrus_proc_s_selection(struct file *file, void *private,
 static int cedrus_proc_g_parm(struct file *file, void *private,
 			      struct v4l2_streamparm *streamparm)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	unsigned int format_type =
 		cedrus_proc_format_type(ctx->proc, streamparm->type);
 	struct v4l2_fract *timeperframe;
@@ -589,9 +586,7 @@ static int cedrus_proc_g_parm(struct file *file, void *private,
 static int cedrus_proc_s_parm(struct file *file, void *private,
 			      struct v4l2_streamparm *streamparm)
 {
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	unsigned int format_type =
 		cedrus_proc_format_type(ctx->proc, streamparm->type);
 	struct v4l2_fract *timeperframe_propagate;
@@ -686,9 +681,9 @@ static int cedrus_proc_open(struct file *file)
 		goto complete;
 	}
 
-	file->private_data = &ctx->v4l2.fh;
-
-	ret = cedrus_context_setup(proc, ctx);
+	ret = cedrus_context_setup(proc, ctx, file);
+	if (ret)
+		kfree(ctx);
 
 complete:
 	mutex_unlock(lock);
@@ -699,14 +694,12 @@ complete:
 static int cedrus_proc_release(struct file *file)
 {
 	struct cedrus_proc *proc = video_drvdata(file);
-	struct cedrus_context *ctx =
-		container_of(file->private_data, struct cedrus_context,
-			     v4l2.fh);
+	struct cedrus_context *ctx = cedrus_file2ctx(file);
 	struct mutex *lock = &proc->v4l2.lock;
 
 	mutex_lock(lock);
 
-	cedrus_context_cleanup(ctx);
+	cedrus_context_cleanup(ctx, file);
 	kfree(ctx);
 
 	mutex_unlock(lock);
@@ -917,7 +910,7 @@ error_video:
 	return ret;
 }
 
-void cedrus_proc_v4l2_cleanup(struct cedrus_proc *proc)
+static void cedrus_proc_v4l2_cleanup(struct cedrus_proc *proc)
 {
 	struct cedrus_proc_v4l2 *v4l2 = &proc->v4l2;
 	struct video_device *video_dev = &v4l2->video_dev;

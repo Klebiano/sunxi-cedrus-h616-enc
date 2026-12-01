@@ -166,7 +166,8 @@ bool cedrus_context_queue_streaming_check(struct cedrus_context *ctx,
 
 /* Context */
 
-int cedrus_context_setup(struct cedrus_proc *proc, struct cedrus_context *ctx);
-void cedrus_context_cleanup(struct cedrus_context *ctx);
+int cedrus_context_setup(struct cedrus_proc *proc, struct cedrus_context *ctx,
+			 struct file *file);
+void cedrus_context_cleanup(struct cedrus_context *ctx, struct file *file);
 
 #endif

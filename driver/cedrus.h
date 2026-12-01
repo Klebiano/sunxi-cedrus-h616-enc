@@ -61,6 +61,7 @@ struct cedrus_variant {
 	unsigned int	clock_mod_rate;
 	u8		enc_addr_shift;
 	bool		enc_size_8px;
+	bool		quirk_no_sram;
 };
 
 struct cedrus_format {
@@ -91,6 +92,7 @@ struct cedrus_device {
 	unsigned int		capabilities;
 	u8			enc_addr_shift;
 	bool			enc_size_8px;
+	bool			quirk_no_sram;
 
 	struct delayed_work	watchdog_work;
 };

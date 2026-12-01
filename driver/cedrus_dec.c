@@ -31,6 +31,21 @@ static const struct cedrus_format cedrus_dec_formats[] = {
 		.type		= CEDRUS_FORMAT_TYPE_PICTURE,
 	},
 	{
+		.pixelformat	= V4L2_PIX_FMT_NV21,
+		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
+		.type		= CEDRUS_FORMAT_TYPE_PICTURE,
+	},
+	{
+		.pixelformat	= V4L2_PIX_FMT_YUV420,
+		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
+		.type		= CEDRUS_FORMAT_TYPE_PICTURE,
+	},
+	{
+		.pixelformat	= V4L2_PIX_FMT_YVU420,
+		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
+		.type		= CEDRUS_FORMAT_TYPE_PICTURE,
+	},
+	{
 		.pixelformat	= V4L2_PIX_FMT_NV12_32L32,
 		.type		= CEDRUS_FORMAT_TYPE_PICTURE,
 	}
@@ -120,6 +135,9 @@ static int cedrus_dec_format_picture_prepare(struct cedrus_context *ctx,
 
 	switch (pix_format->pixelformat) {
 	case V4L2_PIX_FMT_NV12:
+	case V4L2_PIX_FMT_NV21:
+	case V4L2_PIX_FMT_YUV420:
+	case V4L2_PIX_FMT_YVU420:
 		/* Luma plane size. */
 		sizeimage = bytesperline * height;
 
@@ -171,7 +189,25 @@ int cedrus_dec_format_picture_configure(struct cedrus_context *ctx)
 
 	switch (pix_format->pixelformat) {
 	case V4L2_PIX_FMT_NV12:
-		cedrus_write(dev, VE_PRIMARY_OUT_FMT, VE_PRIMARY_OUT_FMT_NV12);
+	case V4L2_PIX_FMT_NV21:
+	case V4L2_PIX_FMT_YUV420:
+	case V4L2_PIX_FMT_YVU420:
+		switch (pix_format->pixelformat) {
+		case V4L2_PIX_FMT_NV12:
+			value = VE_PRIMARY_OUT_FMT_NV12;
+			break;
+		case V4L2_PIX_FMT_NV21:
+			value = VE_PRIMARY_OUT_FMT_NV21;
+			break;
+		case V4L2_PIX_FMT_YUV420:
+			value = VE_PRIMARY_OUT_FMT_YU12;
+			break;
+		case V4L2_PIX_FMT_YVU420:
+		default:
+			value = VE_PRIMARY_OUT_FMT_YV12;
+			break;
+		}
+		cedrus_write(dev, VE_PRIMARY_OUT_FMT, value);
 
 		chroma_size = ALIGN(pix_format->width, 16) *
 			      ALIGN(pix_format->height, 16) / 2;

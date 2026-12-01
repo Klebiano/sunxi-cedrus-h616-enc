@@ -149,7 +149,7 @@ static void cedrus_v4l2_cleanup(struct cedrus_device *cedrus_dev)
 
 /* Platform */
 
-void cedrus_watchdog(struct work_struct *work)
+static void cedrus_watchdog(struct work_struct *work)
 {
 	struct cedrus_device *cedrus_dev =
 		container_of(to_delayed_work(work), struct cedrus_device,
@@ -319,6 +319,7 @@ static int cedrus_resources_setup(struct cedrus_device *cedrus_dev,
 	cedrus_dev->capabilities = variant->capabilities;
 	cedrus_dev->enc_addr_shift = variant->enc_addr_shift;
 	cedrus_dev->enc_size_8px = variant->enc_size_8px;
+	cedrus_dev->quirk_no_sram = variant->quirk_no_sram;
 
 	/* Registers */
 
@@ -392,10 +393,12 @@ static int cedrus_resources_setup(struct cedrus_device *cedrus_dev,
 
 	/* SRAM */
 
-	ret = sunxi_sram_claim(dev);
-	if (ret) {
-		dev_err(dev, "failed to claim SRAM\n");
-		goto error_memory;
+	if (!cedrus_dev->quirk_no_sram) {
+		ret = sunxi_sram_claim(dev);
+		if (ret) {
+			dev_err(dev, "failed to claim SRAM\n");
+			goto error_memory;
+		}
 	}
 
 	/* Runtime PM */
@@ -415,7 +418,8 @@ static void cedrus_resources_cleanup(struct cedrus_device *cedrus_dev)
 	struct device *dev = cedrus_dev->dev;
 
 	pm_runtime_disable(dev);
-	sunxi_sram_release(dev);
+	if (!cedrus_dev->quirk_no_sram)
+		sunxi_sram_release(dev);
 	of_reserved_mem_device_release(dev);
 }
 
@@ -562,7 +566,7 @@ static const struct cedrus_variant cedrus_variant_sun50i_h6 = {
 			  CEDRUS_CAPABILITY_H265_DEC |
 			  CEDRUS_CAPABILITY_H265_10_DEC |
 			  CEDRUS_CAPABILITY_VP8_DEC,
-	.clock_mod_rate	= 600000000,
+	.clock_mod_rate	= 648000000,
 };
 
 static const struct cedrus_variant cedrus_variant_sun50i_h616 = {
@@ -576,6 +580,15 @@ static const struct cedrus_variant cedrus_variant_sun50i_h616 = {
 	.clock_mod_rate	= 600000000,
 	.enc_addr_shift	= 8,
 	.enc_size_8px	= true,
+};
+
+static const struct cedrus_variant cedrus_variant_sun55i_a523 = {
+	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+			  CEDRUS_CAPABILITY_MPEG2_DEC |
+			  CEDRUS_CAPABILITY_H264_DEC |
+			  CEDRUS_CAPABILITY_H265_DEC,
+	.clock_mod_rate	= 432000000,
+	.quirk_no_sram	= true,
 };
 
 static const struct of_device_id cedrus_of_match[] = {
@@ -627,6 +640,10 @@ static const struct of_device_id cedrus_of_match[] = {
 		.compatible	= "allwinner,sun50i-h616-video-engine",
 		.data		= &cedrus_variant_sun50i_h616,
 	},
+	{
+		.compatible	= "allwinner,sun55i-a523-video-engine",
+		.data		= &cedrus_variant_sun55i_a523,
+	},
 	{ /* sentinel */ }
 };
 
@@ -634,7 +651,7 @@ MODULE_DEVICE_TABLE(of, cedrus_of_match);
 
 static struct platform_driver cedrus_driver = {
 	.probe		= cedrus_probe,
-	.remove_new	= cedrus_remove,
+	.remove		= cedrus_remove,
 	.driver		= {
 		.name		= CEDRUS_NAME,
 		.of_match_table	= cedrus_of_match,

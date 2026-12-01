@@ -9,6 +9,7 @@
  */
 
 #include <linux/pm_runtime.h>
+#include <linux/version.h>
 #include <linux/videodev2.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -272,7 +273,11 @@ int cedrus_context_job_run(struct cedrus_context *ctx)
 
 	/* Copy buffer metadata (timestamp). */
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+	v4l2_m2m_buf_copy_metadata(buffer_src, buffer_dst);
+#else
 	v4l2_m2m_buf_copy_metadata(buffer_src, buffer_dst, true);
+#endif
 
 	/* Prepare engine job. */
 
@@ -624,8 +629,10 @@ static const struct vb2_ops cedrus_context_queue_ops = {
 	.buf_request_complete	= cedrus_context_buffer_complete,
 	.start_streaming	= cedrus_context_start_streaming,
 	.stop_streaming		= cedrus_context_stop_streaming,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0)
 	.wait_prepare		= vb2_ops_wait_prepare,
 	.wait_finish		= vb2_ops_wait_finish,
+#endif
 };
 
 static int cedrus_context_queue_init(void *private, struct vb2_queue *src_queue,
@@ -677,7 +684,8 @@ static int cedrus_context_queue_init(void *private, struct vb2_queue *src_queue,
 
 /* Context */
 
-int cedrus_context_setup(struct cedrus_proc *proc, struct cedrus_context *ctx)
+int cedrus_context_setup(struct cedrus_proc *proc, struct cedrus_context *ctx,
+			 struct file *file)
 {
 	struct v4l2_device *v4l2_dev = &proc->dev->v4l2.v4l2_dev;
 	struct v4l2_m2m_dev *m2m_dev = proc->dev->v4l2.m2m_dev;
@@ -715,7 +723,12 @@ int cedrus_context_setup(struct cedrus_proc *proc, struct cedrus_context *ctx)
 
 	/* V4L2 File Handler */
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	v4l2_fh_add(fh, file);
+#else
+	file->private_data = fh;
 	v4l2_fh_add(fh);
+#endif
 
 	return 0;
 
@@ -728,13 +741,17 @@ error_v4l2_m2m:
 	return ret;
 }
 
-void cedrus_context_cleanup(struct cedrus_context *ctx)
+void cedrus_context_cleanup(struct cedrus_context *ctx, struct file *file)
 {
 	struct v4l2_fh *fh = &ctx->v4l2.fh;
 
 	cedrus_proc_context_active_clear(ctx->proc, ctx);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	v4l2_fh_del(fh, file);
+#else
 	v4l2_fh_del(fh);
+#endif
 	cedrus_context_ctrls_cleanup(ctx);
 	v4l2_m2m_ctx_release(fh->m2m_ctx);
 	v4l2_fh_exit(fh);
