@@ -1,0 +1,406 @@
+diff -ruN '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod*' '--exclude=*.cmd' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=dkms.conf' '--exclude=.git' bootlin-cedrus-ref/Makefile driver/Makefile
+--- bootlin-cedrus-ref/Makefile	2026-11-10 16:02:41.692002372 +0000
++++ driver/Makefile	2026-11-10 16:24:19.732002991 +0000
+@@ -1,14 +1,25 @@
+-# SPDX-License-Identifier: GPL-2.0
+-obj-$(CONFIG_VIDEO_SUNXI_CEDRUS) += sunxi-cedrus.o
++# Out-of-tree build Makefile for experimental sunxi-cedrus H.264 encoder (H616/H618)
++ccflags-y += -DCONFIG_DEBUG_INFO_BTF=1 -DCONFIG_DEBUG_INFO_BTF_MODULES=1
++obj-m += sunxi-cedrus.o
+ 
+-sunxi-cedrus-y = cedrus.o \
+-		 cedrus_context.o \
+-		 cedrus_dec.o \
+-		 cedrus_dec_h264.o \
+-		 cedrus_dec_h265.o \
+-		 cedrus_dec_mpeg2.o \
+-		 cedrus_dec_vp8.o \
+-		 cedrus_enc.o \
+-		 cedrus_enc_h264.o \
+-		 cedrus_engine.o \
+-		 cedrus_proc.o
++sunxi-cedrus-y := \
++	cedrus.o \
++	cedrus_context.o \
++	cedrus_dec.o \
++	cedrus_dec_h264.o \
++	cedrus_dec_h265.o \
++	cedrus_dec_mpeg2.o \
++	cedrus_dec_vp8.o \
++	cedrus_enc.o \
++	cedrus_enc_h264.o \
++	cedrus_engine.o \
++	cedrus_proc.o
++
++KDIR ?= /lib/modules/$(shell uname -r)/build
++PWD := $(shell pwd)
++
++all:
++	$(MAKE) -C $(KDIR) M=$(PWD) KBUILD_MODPOST_WARN=1 modules
++
++clean:
++	$(MAKE) -C $(KDIR) M=$(PWD) clean
+diff -ruN '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod*' '--exclude=*.cmd' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=dkms.conf' '--exclude=.git' bootlin-cedrus-ref/cedrus.c driver/cedrus.c
+--- bootlin-cedrus-ref/cedrus.c	2026-11-10 16:02:41.992002372 +0000
++++ driver/cedrus.c	2026-11-10 14:45:28.544000163 +0000
+@@ -317,6 +317,8 @@
+ 		return -EINVAL;
+ 
+ 	cedrus_dev->capabilities = variant->capabilities;
++	cedrus_dev->enc_addr_shift = variant->enc_addr_shift;
++	cedrus_dev->enc_size_8px = variant->enc_size_8px;
+ 
+ 	/* Registers */
+ 
+@@ -375,7 +377,12 @@
+ 		return ret;
+ 	}
+ 
+-	/* Memory */
++	/* Memory: H616/H618 VE registers are 32-bit; cap DMA below 4 GiB */
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret) {
++		dev_err(dev, "failed to set 32-bit DMA mask\n");
++		return ret;
++	}
+ 
+ 	ret = of_reserved_mem_device_init(dev);
+ 	if (ret && ret != -ENODEV) {
+@@ -558,6 +565,19 @@
+ 	.clock_mod_rate	= 600000000,
+ };
+ 
++static const struct cedrus_variant cedrus_variant_sun50i_h616 = {
++	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++			  CEDRUS_CAPABILITY_MPEG2_DEC |
++			  CEDRUS_CAPABILITY_H264_DEC |
++			  CEDRUS_CAPABILITY_H265_DEC |
++			  CEDRUS_CAPABILITY_H265_10_DEC |
++			  CEDRUS_CAPABILITY_VP8_DEC |
++			  CEDRUS_CAPABILITY_H264_ENC,
++	.clock_mod_rate	= 600000000,
++	.enc_addr_shift	= 8,
++	.enc_size_8px	= true,
++};
++
+ static const struct of_device_id cedrus_of_match[] = {
+ 	{
+ 		.compatible	= "allwinner,sun4i-a10-video-engine",
+@@ -603,6 +623,10 @@
+ 		.compatible	= "allwinner,sun50i-h6-video-engine",
+ 		.data		= &cedrus_variant_sun50i_h6,
+ 	},
++	{
++		.compatible	= "allwinner,sun50i-h616-video-engine",
++		.data		= &cedrus_variant_sun50i_h616,
++	},
+ 	{ /* sentinel */ }
+ };
+ 
+diff -ruN '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod*' '--exclude=*.cmd' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=dkms.conf' '--exclude=.git' bootlin-cedrus-ref/cedrus.h driver/cedrus.h
+--- bootlin-cedrus-ref/cedrus.h	2026-11-10 16:02:42.284002372 +0000
++++ driver/cedrus.h	2026-11-10 14:45:28.544000163 +0000
+@@ -59,6 +59,8 @@
+ struct cedrus_variant {
+ 	unsigned int	capabilities;
+ 	unsigned int	clock_mod_rate;
++	u8		enc_addr_shift;
++	bool		enc_size_8px;
+ };
+ 
+ struct cedrus_format {
+@@ -87,6 +89,8 @@
+ 	struct reset_control	*reset;
+ 
+ 	unsigned int		capabilities;
++	u8			enc_addr_shift;
++	bool			enc_size_8px;
+ 
+ 	struct delayed_work	watchdog_work;
+ };
+diff -ruN '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod*' '--exclude=*.cmd' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=dkms.conf' '--exclude=.git' bootlin-cedrus-ref/cedrus_enc.c driver/cedrus_enc.c
+--- bootlin-cedrus-ref/cedrus_enc.c	2026-11-10 16:02:43.196002373 +0000
++++ driver/cedrus_enc.c	2026-11-10 14:41:11.520000040 +0000
+@@ -79,10 +79,11 @@
+ 
+ 	/* Enable encoder. */
+ 
+-	value = cedrus_read(dev, VE_MODE_REG);
+-	value |= VE_MODE_ENC_ENABLE |
+-		 VE_MODE_ENC_ISP_ENABLE |
+-		 VE_MODE_DEC_DISABLED;
++	value = VE_MODE_REC_WR_MODE_2MB |
++		VE_MODE_DDR_MODE_BW_128 |
++		VE_MODE_ENC_ENABLE |
++		VE_MODE_ENC_ISP_ENABLE |
++		VE_MODE_DEC_DISABLED;
+ 	cedrus_write(dev, VE_MODE_REG, value);
+ 
+ 	return 0;
+@@ -141,13 +142,23 @@
+ 	width_mbs = DIV_ROUND_UP(pix_format->width, 16);
+ 	height_mbs = DIV_ROUND_UP(pix_format->height, 16);
+ 
+-	cedrus_write(dev, VE_ISP_PIC_INFO_REG,
+-		     VE_ISP_PIC_INFO_WIDTH_MBS(width_mbs) |
+-		     VE_ISP_PIC_INFO_HEIGHT_MBS(height_mbs));
+-
+-	cedrus_write(dev, VE_ISP_SCALER_SIZE_REG,
+-		     VE_ISP_SCALER_SIZE_HEIGHT_MBS(height_mbs) |
+-		     VE_ISP_SCALER_SIZE_WIDTH_MBS(width_mbs));
++	{
++		unsigned int w_units = dev->enc_size_8px ? width_mbs * 2 : width_mbs;
++		unsigned int h_units = dev->enc_size_8px ? height_mbs * 2 : height_mbs;
++
++		cedrus_write(dev, VE_ISP_PIC_INFO_REG,
++			     VE_ISP_PIC_INFO_WIDTH_MBS(w_units) |
++			     VE_ISP_PIC_INFO_HEIGHT_MBS(h_units));
++
++		cedrus_write(dev, VE_ISP_SCALER_SIZE_REG,
++			     VE_ISP_SCALER_SIZE_HEIGHT_MBS(h_units) |
++			     VE_ISP_SCALER_SIZE_WIDTH_MBS(w_units));
++
++		if (dev->enc_size_8px)
++			cedrus_write(dev, VE_ENGINE_ENC_H264_BASE + 0x0,
++				     VE_ISP_PIC_INFO_WIDTH_MBS(w_units) |
++				     VE_ISP_PIC_INFO_HEIGHT_MBS(h_units));
++	}
+ 
+ 	/* Stride */
+ 
+diff -ruN '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod*' '--exclude=*.cmd' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=dkms.conf' '--exclude=.git' bootlin-cedrus-ref/cedrus_enc_h264.c driver/cedrus_enc_h264.c
+--- bootlin-cedrus-ref/cedrus_enc_h264.c	2026-11-10 16:02:43.812002373 +0000
++++ driver/cedrus_enc_h264.c	2026-11-10 14:42:38.016000082 +0000
+@@ -472,6 +472,34 @@
+ 	if (!h264_ctx->mb_info)
+ 		return -ENOMEM;
+ 
++	/* Motion Vector & Deblocking Auxiliary Buffers (required on H616/H618) */
++	h264_ctx->mv_buf_size = ALIGN(h264_ctx->width_mbs * h264_ctx->height_mbs * 32, SZ_4K);
++	h264_ctx->mv_buf = dma_alloc_attrs(dev, h264_ctx->mv_buf_size,
++					   &h264_ctx->mv_buf_dma, GFP_KERNEL,
++					   DMA_ATTR_NO_KERNEL_MAPPING);
++	if (!h264_ctx->mv_buf) {
++		ret = -ENOMEM;
++		goto error_dma;
++	}
++
++	h264_ctx->deblk_size = ALIGN(max_t(unsigned int, SZ_64K, h264_ctx->width_mbs * 256), SZ_4K);
++	h264_ctx->deblk = dma_alloc_attrs(dev, h264_ctx->deblk_size,
++					  &h264_ctx->deblk_dma, GFP_KERNEL,
++					  DMA_ATTR_NO_KERNEL_MAPPING);
++	if (!h264_ctx->deblk) {
++		ret = -ENOMEM;
++		goto error_dma;
++	}
++
++	h264_ctx->aux_b9c_size = ALIGN(max_t(unsigned int, SZ_256K, h264_ctx->width_mbs * h264_ctx->height_mbs * 32), SZ_4K);
++	h264_ctx->aux_b9c = dma_alloc_attrs(dev, h264_ctx->aux_b9c_size,
++					    &h264_ctx->aux_b9c_dma, GFP_KERNEL,
++					    DMA_ATTR_NO_KERNEL_MAPPING);
++	if (!h264_ctx->aux_b9c) {
++		ret = -ENOMEM;
++		goto error_dma;
++	}
++
+ 	/* State */
+ 
+ 	state->step = CEDRUS_ENC_H264_STEP_START;
+@@ -505,6 +533,15 @@
+ 	return 0;
+ 
+ error_dma:
++	if (h264_ctx->aux_b9c)
++		dma_free_attrs(dev, h264_ctx->aux_b9c_size, h264_ctx->aux_b9c,
++			       h264_ctx->aux_b9c_dma, DMA_ATTR_NO_KERNEL_MAPPING);
++	if (h264_ctx->deblk)
++		dma_free_attrs(dev, h264_ctx->deblk_size, h264_ctx->deblk,
++			       h264_ctx->deblk_dma, DMA_ATTR_NO_KERNEL_MAPPING);
++	if (h264_ctx->mv_buf)
++		dma_free_attrs(dev, h264_ctx->mv_buf_size, h264_ctx->mv_buf,
++			       h264_ctx->mv_buf_dma, DMA_ATTR_NO_KERNEL_MAPPING);
+ 	dma_free_attrs(dev, h264_ctx->mb_info_size, h264_ctx->mb_info,
+ 		       h264_ctx->mb_info_dma, DMA_ATTR_NO_KERNEL_MAPPING);
+ 
+@@ -516,6 +553,15 @@
+ 	struct device *dev = cedrus_ctx->proc->dev->dev;
+ 	struct cedrus_enc_h264_context *h264_ctx = cedrus_ctx->engine_ctx;
+ 
++	if (h264_ctx->aux_b9c)
++		dma_free_attrs(dev, h264_ctx->aux_b9c_size, h264_ctx->aux_b9c,
++			       h264_ctx->aux_b9c_dma, DMA_ATTR_NO_KERNEL_MAPPING);
++	if (h264_ctx->deblk)
++		dma_free_attrs(dev, h264_ctx->deblk_size, h264_ctx->deblk,
++			       h264_ctx->deblk_dma, DMA_ATTR_NO_KERNEL_MAPPING);
++	if (h264_ctx->mv_buf)
++		dma_free_attrs(dev, h264_ctx->mv_buf_size, h264_ctx->mv_buf,
++			       h264_ctx->mv_buf_dma, DMA_ATTR_NO_KERNEL_MAPPING);
+ 	dma_free_attrs(dev, h264_ctx->mb_info_size, h264_ctx->mb_info,
+ 		       h264_ctx->mb_info_dma, DMA_ATTR_NO_KERNEL_MAPPING);
+ }
+@@ -733,7 +779,9 @@
+ 	u8 header;
+ 
+ 	/* Syntax element: Annex-B start code. */
++	cedrus_enc_h264_coded_eptb(dev, 0);
+ 	cedrus_enc_h264_coded_u32(dev, 0x1);
++	cedrus_enc_h264_coded_eptb(dev, 1);
+ 
+ 	header = cedrus_enc_h264_nalu_header(CENDRUS_ENC_H264_NALU_TYPE_SPS, 3);
+ 
+@@ -906,7 +954,9 @@
+ 	u8 header;
+ 
+ 	/* Syntax element: Annex-B start code. */
++	cedrus_enc_h264_coded_eptb(dev, 0);
+ 	cedrus_enc_h264_coded_u32(dev, 0x1);
++	cedrus_enc_h264_coded_eptb(dev, 1);
+ 
+ 	header = cedrus_enc_h264_nalu_header(CENDRUS_ENC_H264_NALU_TYPE_PPS, 3);
+ 
+@@ -976,7 +1026,9 @@
+ 	u8 header;
+ 
+ 	/* Syntax element: Annex-B start code. */
++	cedrus_enc_h264_coded_eptb(dev, 0);
+ 	cedrus_enc_h264_coded_u32(dev, 0x1);
++	cedrus_enc_h264_coded_eptb(dev, 1);
+ 
+ 	if (job->frame_type == CEDRUS_ENC_H264_FRAME_TYPE_IDR)
+ 		nalu_type = CENDRUS_ENC_H264_NALU_TYPE_SLICE_IDR;
+@@ -1066,8 +1118,8 @@
+ 	struct cedrus_enc_h264_state *state = &h264_ctx->state;
+ 	bool active = true;
+ 
+-	/* Disable emulation-prevention 0x3 byte. */
+-	cedrus_enc_h264_coded_eptb(dev, 0);
++	/* Keep emulation-prevention 0x3 byte enabled for RBSP; disabled only around start codes. */
++	cedrus_enc_h264_coded_eptb(dev, 1);
+ 
+ 	while (active) {
+ 		switch (state->step) {
+@@ -1121,8 +1173,8 @@
+ 
+ 	cedrus_job_buffer_coded_dma(cedrus_ctx, &addr, &size);
+ 
+-	cedrus_write(dev, VE_ENC_AVC_STM_START_ADDR_REG, addr);
+-	cedrus_write(dev, VE_ENC_AVC_STM_END_ADDR_REG, addr + size - 1);
++	cedrus_write(dev, VE_ENC_AVC_STM_START_ADDR_REG, addr >> dev->enc_addr_shift);
++	cedrus_write(dev, VE_ENC_AVC_STM_END_ADDR_REG, (addr + size - 1) >> dev->enc_addr_shift);
+ 
+ 	cedrus_write(dev, VE_ENC_AVC_STM_BIT_MAX_REG, size * 8);
+ 
+@@ -1136,17 +1188,17 @@
+ 
+ 	/* Configure macroblock info buffer. */
+ 
+-	cedrus_write(dev, VE_ENC_AVC_MB_INFO_ADDR_REG, h264_ctx->mb_info_dma);
++	cedrus_write(dev, VE_ENC_AVC_MB_INFO_ADDR_REG, h264_ctx->mb_info_dma >> dev->enc_addr_shift);
+ 
+ 	/* Clear motion vector buffer. */
+ 
+-	cedrus_write(dev, VE_ENC_AVC_MV_BUF_ADDR_REG, 0);
++	cedrus_write(dev, VE_ENC_AVC_MV_BUF_ADDR_REG, h264_ctx->mv_buf_dma >> dev->enc_addr_shift);
+ 
+ 	/* Configure reconstruction buffer. */
+ 
+-	cedrus_write(dev, VE_ENC_AVC_REC_ADDR_Y_REG, h264_buffer->rec_dma);
+-	cedrus_write(dev, VE_ENC_AVC_REC_ADDR_C_REG, h264_buffer->rec_dma +
+-		     h264_buffer->rec_luma_size);
++	cedrus_write(dev, VE_ENC_AVC_REC_ADDR_Y_REG, h264_buffer->rec_dma >> dev->enc_addr_shift);
++	cedrus_write(dev, VE_ENC_AVC_REC_ADDR_C_REG, (h264_buffer->rec_dma +
++		     h264_buffer->rec_luma_size) >> dev->enc_addr_shift);
+ 
+ 	if (job->frame_type == CEDRUS_ENC_H264_FRAME_TYPE_P) {
+ 		addr = h264_ctx->rec_last_dma;
+@@ -1157,8 +1209,8 @@
+ 		luma_size = h264_buffer->rec_luma_size;
+ 	}
+ 
+-	cedrus_write(dev, VE_ENC_AVC_REF0_ADDR_Y_REG, addr);
+-	cedrus_write(dev, VE_ENC_AVC_REF0_ADDR_C_REG, addr + luma_size);
++	cedrus_write(dev, VE_ENC_AVC_REF0_ADDR_Y_REG, addr >> dev->enc_addr_shift);
++	cedrus_write(dev, VE_ENC_AVC_REF0_ADDR_C_REG, (addr + luma_size) >> dev->enc_addr_shift);
+ 
+ 	h264_ctx->rec_last_dma = h264_buffer->rec_dma;
+ 	h264_ctx->rec_last_luma_size = h264_buffer->rec_luma_size;
+@@ -1166,20 +1218,21 @@
+ 	/* Configure subpixel buffers. */
+ 
+ 	cedrus_write(dev, VE_ENC_AVC_SUBPIX_ADDR_NEW_REG,
+-		     h264_buffer->subpix_dma);
++		     h264_buffer->subpix_dma >> dev->enc_addr_shift);
+ 
+ 	if (!h264_ctx->subpix_last_dma)
+ 		h264_ctx->subpix_last_dma = h264_buffer->subpix_dma;
+ 
+ 	/* XXX: is this for the last reference or the last encoded frame? */
+ 	cedrus_write(dev, VE_ENC_AVC_SUBPIX_ADDR_LAST_REG,
+-		     h264_ctx->subpix_last_dma);
++		     h264_ctx->subpix_last_dma >> dev->enc_addr_shift);
+ 
+ 	h264_ctx->subpix_last_dma = h264_buffer->subpix_dma;
+ 
+ 	/* Configure deblocking filter buffer. */
+ 
+-	cedrus_write(dev, VE_ENC_AVC_DEBLK_ADDR_REG, 0);
++	cedrus_write(dev, VE_ENC_AVC_DEBLK_ADDR_REG, h264_ctx->deblk_dma >> dev->enc_addr_shift);
++	cedrus_write(dev, VE_ENGINE_ENC_H264_BASE + 0x9c, h264_ctx->aux_b9c_dma >> dev->enc_addr_shift);
+ 
+ 	/* Configure cyclic intra refresh. */
+ 
+@@ -1218,6 +1271,7 @@
+ 	stride_mbs_div_48 = DIV_ROUND_UP(pix_format->bytesperline / 16, 48);
+ 
+ 	cedrus_write(dev, VE_ENC_AVC_PARA1_REG,
++		     BIT(27) | /* VE_ENC_AVC_PARA1_8X8_TRANS_DIS for Baseline/Main */
+ 		     VE_ENC_AVC_PARA1_QP_CHROMA_OFFSET0(job->chroma_qp_index_offset) |
+ 		     VE_ENC_AVC_PARA1_STRIDE_MBS_DIV_48(stride_mbs_div_48) |
+ 		     VE_ENC_AVC_PARA1_RC_MODE_FIXED |
+@@ -1284,6 +1338,7 @@
+ 
+ 	length = cedrus_read(dev, VE_ENC_AVC_STM_BIT_LEN_REG);
+ 
++
+ 	WARN_ON(length % 8);
+ 	length /= 8;
+ 
+diff -ruN '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod*' '--exclude=*.cmd' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=dkms.conf' '--exclude=.git' bootlin-cedrus-ref/cedrus_enc_h264.h driver/cedrus_enc_h264.h
+--- bootlin-cedrus-ref/cedrus_enc_h264.h	2026-11-10 16:02:44.136002373 +0000
++++ driver/cedrus_enc_h264.h	2026-11-10 14:42:38.008000082 +0000
+@@ -82,6 +82,18 @@
+ 	dma_addr_t			mb_info_dma;
+ 	unsigned int			mb_info_size;
+ 
++	void				*mv_buf;
++	dma_addr_t			mv_buf_dma;
++	unsigned int			mv_buf_size;
++
++	void				*deblk;
++	dma_addr_t			deblk_dma;
++	unsigned int			deblk_size;
++
++	void				*aux_b9c;
++	dma_addr_t			aux_b9c_dma;
++	unsigned int			aux_b9c_size;
++
+ 	dma_addr_t			subpix_last_dma;
+ 
+ 	dma_addr_t			rec_last_dma;
+diff -ruN '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod*' '--exclude=*.cmd' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=dkms.conf' '--exclude=.git' bootlin-cedrus-ref/cedrus_proc.c driver/cedrus_proc.c
+--- bootlin-cedrus-ref/cedrus_proc.c	2026-11-10 16:02:45.036002374 +0000
++++ driver/cedrus_proc.c	2026-11-10 14:40:50.432000030 +0000
+@@ -926,11 +926,10 @@
+ 	media_entity_remove_links(&video_dev->entity);
+ 	media_entity_remove_links(&v4l2->proc);
+ 
++	video_unregister_device(video_dev);
++
+ 	media_device_unregister_entity(&v4l2->sink);
+-	media_device_unregister_entity(&video_dev->entity);
+ 	media_device_unregister_entity(&v4l2->proc);
+-
+-	video_unregister_device(video_dev);
+ }
+ 
+ /* Proc */
