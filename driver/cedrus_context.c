@@ -660,8 +660,10 @@ static int cedrus_context_queue_init(void *private, struct vb2_queue *src_queue,
 	 * on requests, but it might become necessary for some codecs so this
 	 * should be set dynamically later on.
 	 */
-	if (proc->role == CEDRUS_ROLE_DECODER)
+	if (proc->role == CEDRUS_ROLE_DECODER) {
+		src_queue->dma_attrs = DMA_ATTR_NO_KERNEL_MAPPING;
 		src_queue->requires_requests = true;
+	}
 
 	ret = vb2_queue_init(src_queue);
 	if (ret)
@@ -695,6 +697,7 @@ int cedrus_context_setup(struct cedrus_proc *proc, struct cedrus_context *ctx,
 
 	ctx->proc = proc;
 	ctx->engine = proc->engines[0];
+	ctx->bit_depth_coded = 8;
 
 	/* V4L2 File Handler */
 

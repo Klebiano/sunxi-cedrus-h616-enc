@@ -68,6 +68,8 @@ struct cedrus_format {
 	unsigned int	pixelformat;
 	unsigned int	capabilities;
 	int		type;
+	unsigned int	depth;
+	u32		src_format;
 };
 
 struct cedrus_v4l2 {
@@ -103,6 +105,21 @@ static inline bool cedrus_capabilities_check(struct cedrus_device *dev,
 					     unsigned int capabilities)
 {
 	return (dev->capabilities & capabilities) == capabilities;
+}
+
+static inline bool cedrus_is_afbc_format(u32 format)
+{
+#ifdef V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT
+	switch (format) {
+	case V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT:
+	case V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT:
+		return true;
+	default:
+		return false;
+	}
+#else
+	return false;
+#endif
 }
 
 /* I/O */

@@ -59,6 +59,23 @@ void cedrus_proc_context_active_clear(struct cedrus_proc *proc,
 
 /* Format */
 
+static bool cedrus_proc_format_match(struct cedrus_context *ctx,
+				     struct cedrus_format *format,
+				     unsigned int format_type)
+{
+	if (format->type != format_type)
+		return false;
+
+	if (ctx && format->depth && format->depth != ctx->bit_depth_coded)
+		return false;
+
+	if (ctx && format->src_format &&
+	    format->src_format != ctx->v4l2.format_coded.fmt.pix.pixelformat)
+		return false;
+
+	return true;
+}
+
 unsigned int cedrus_proc_format_find_first(struct cedrus_proc *proc,
 					   unsigned int format_type)
 {
@@ -67,24 +84,41 @@ unsigned int cedrus_proc_format_find_first(struct cedrus_proc *proc,
 	for (i = 0; i < proc->formats_count; i++) {
 		struct cedrus_format *format = &proc->formats[i];
 
-		if (format->type == format_type)
+		if (cedrus_proc_format_match(NULL, format, format_type))
 			return format->pixelformat;
 	}
 
 	return 0;
 }
 
-static bool cedrus_proc_format_check(struct cedrus_proc *proc,
+static unsigned int cedrus_proc_format_find_first_ctx(struct cedrus_context *ctx,
+						      unsigned int format_type)
+{
+	struct cedrus_proc *proc = ctx->proc;
+	unsigned int i;
+
+	for (i = 0; i < proc->formats_count; i++) {
+		struct cedrus_format *format = &proc->formats[i];
+
+		if (cedrus_proc_format_match(ctx, format, format_type))
+			return format->pixelformat;
+	}
+
+	return 0;
+}
+
+static bool cedrus_proc_format_check(struct cedrus_context *ctx,
 				     unsigned int pixelformat,
 				     unsigned int format_type)
 {
+	struct cedrus_proc *proc = ctx->proc;
 	unsigned int i;
 
 	for (i = 0; i < proc->formats_count; i++) {
 		struct cedrus_format *format = &proc->formats[i];
 
 		if (format->pixelformat == pixelformat &&
-		    format->type == format_type)
+		    cedrus_proc_format_match(ctx, format, format_type))
 			return true;
 	}
 
@@ -94,15 +128,14 @@ static bool cedrus_proc_format_check(struct cedrus_proc *proc,
 int cedrus_proc_format_coded_prepare(struct cedrus_context *ctx,
 				     struct v4l2_format *format)
 {
-	struct cedrus_proc *proc = ctx->proc;
 	struct v4l2_pix_format *pix_format = &format->fmt.pix;
 
 	/* Select the first coded format in case of invalid format. */
-	if (!cedrus_proc_format_check(proc, pix_format->pixelformat,
+	if (!cedrus_proc_format_check(ctx, pix_format->pixelformat,
 				      CEDRUS_FORMAT_TYPE_CODED))
 		pix_format->pixelformat =
-			cedrus_proc_format_find_first(proc,
-						      CEDRUS_FORMAT_TYPE_CODED);
+			cedrus_proc_format_find_first_ctx(ctx,
+							  CEDRUS_FORMAT_TYPE_CODED);
 
 	return cedrus_engine_format_prepare(ctx, format);
 }
@@ -117,11 +150,11 @@ int cedrus_proc_format_picture_prepare(struct cedrus_context *ctx,
 		return -ENODEV;
 
 	/* Select the first picture format in case of invalid format. */
-	if (!cedrus_proc_format_check(proc, pix_format->pixelformat,
+	if (!cedrus_proc_format_check(ctx, pix_format->pixelformat,
 				      CEDRUS_FORMAT_TYPE_PICTURE))
 		pix_format->pixelformat =
-			cedrus_proc_format_find_first(proc,
-						      CEDRUS_FORMAT_TYPE_PICTURE);
+			cedrus_proc_format_find_first_ctx(ctx,
+							  CEDRUS_FORMAT_TYPE_PICTURE);
 
 	return proc->ops->format_picture_prepare(ctx, format);
 }
@@ -338,7 +371,7 @@ static int cedrus_proc_enum_fmt(struct file *file, void *private,
 	for (i = 0; i < proc->formats_count; i++) {
 		struct cedrus_format *format = &proc->formats[i];
 
-		if (format->type != format_type)
+		if (!cedrus_proc_format_match(ctx, format, format_type))
 			continue;
 
 		if (fmtdesc->index == index) {
@@ -455,7 +488,7 @@ static int cedrus_proc_enum_framesizes(struct file *file, void *private,
 	}
 
 	/* Picture frame sizes come dynamically from the proc. */
-	check = cedrus_proc_format_check(proc, pixelformat,
+	check = cedrus_proc_format_check(ctx, pixelformat,
 					 CEDRUS_FORMAT_TYPE_PICTURE);
 	if (check)
 		return cedrus_proc_size_picture_enum(ctx, frmsizeenum);

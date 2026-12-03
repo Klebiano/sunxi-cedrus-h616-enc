@@ -215,6 +215,8 @@ cedrus_dec_h265_frame_info_write_single(struct cedrus_context *ctx,
 	u32 sram_offset;
 
 	cedrus_buffer_picture_dma(ctx, buffer, &luma_addr, &chroma_addr);
+	if (cedrus_is_afbc_format(ctx->v4l2.format_picture.fmt.pix.pixelformat))
+		chroma_addr = 0;
 
 	luma_addr = VE_DEC_H265_SRAM_DATA_ADDR_BASE(luma_addr);
 	chroma_addr = VE_DEC_H265_SRAM_DATA_ADDR_BASE(chroma_addr);
@@ -971,9 +973,25 @@ static void cedrus_dec_h265_irq_disable(struct cedrus_context *ctx)
 	cedrus_write(dev, VE_DEC_H265_CTRL, value);
 }
 
+/* Ctrl */
+
+static int cedrus_dec_h265_ctrl_prepare(struct cedrus_context *ctx,
+					struct v4l2_ctrl *ctrl)
+{
+	if (ctrl->id == V4L2_CID_STATELESS_HEVC_SPS) {
+		const struct v4l2_ctrl_hevc_sps *sps = ctrl->p_new.p_hevc_sps;
+
+		ctx->bit_depth_coded = sps->bit_depth_luma_minus8 + 8;
+	}
+
+	return 0;
+}
+
 /* Engine */
 
 static const struct cedrus_engine_ops cedrus_dec_h265_ops = {
+	.ctrl_prepare		= cedrus_dec_h265_ctrl_prepare,
+
 	.format_prepare		= cedrus_dec_format_coded_prepare,
 	.format_configure	= cedrus_dec_format_coded_configure,
 

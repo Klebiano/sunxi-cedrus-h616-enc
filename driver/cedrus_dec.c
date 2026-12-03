@@ -25,6 +25,24 @@
 /* Format */
 
 static const struct cedrus_format cedrus_dec_formats[] = {
+#ifdef V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT
+	{
+		.pixelformat	= V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT,
+		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+				  CEDRUS_CAPABILITY_H265_10_DEC,
+		.type		= CEDRUS_FORMAT_TYPE_PICTURE,
+		.depth		= 10,
+		.src_format	= V4L2_PIX_FMT_HEVC_SLICE,
+	},
+	{
+		.pixelformat	= V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
+		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+				  CEDRUS_CAPABILITY_H265_10_DEC,
+		.type		= CEDRUS_FORMAT_TYPE_PICTURE,
+		.depth		= 8,
+		.src_format	= V4L2_PIX_FMT_HEVC_SLICE,
+	},
+#endif
 	{
 		.pixelformat	= V4L2_PIX_FMT_NV12,
 		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
@@ -106,6 +124,12 @@ int cedrus_dec_format_coded_configure(struct cedrus_context *ctx)
 		value |= VE_MODE_PIC_WIDTH_IS_4096;
 	if (width_picture > 2048)
 		value |= VE_MODE_PIC_WIDTH_MORE_2048;
+	if (cedrus_is_afbc_format(pix_format_picture->pixelformat))
+		value |= VE_MODE_COMPRESS_EN |
+			 VE_MODE_MIN_VAL_WRAP_EN |
+			 VE_MODE_RGB_DEF_COLOR_EN |
+			 VE_MODE_BODYBUF_1K_ALIGNED |
+			 VE_MODE_COMPRESS_MODE_AFBC;
 
 	cedrus_write(dev, VE_MODE_REG, value);
 
@@ -160,6 +184,24 @@ static int cedrus_dec_format_picture_prepare(struct cedrus_context *ctx,
 		/* Chroma plane size. */
 		sizeimage += bytesperline * ALIGN(height, 64) / 2;
 		break;
+#ifdef V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT
+	case V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT:
+		/* Zero bytes per line for compressed destination. */
+		bytesperline = 0;
+
+		sizeimage = DIV_ROUND_UP(width, 16) *
+			    DIV_ROUND_UP(height + 4, 16) * (512 + 16) +
+			    32 + SZ_1K;
+		break;
+	case V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT:
+		/* Zero bytes per line for compressed destination. */
+		bytesperline = 0;
+
+		sizeimage = DIV_ROUND_UP(width, 16) *
+			    DIV_ROUND_UP(height + 4, 16) * (384 + 16) +
+			    32 + SZ_1K;
+		break;
+#endif
 	default:
 		return -EINVAL;
 	}
@@ -188,6 +230,12 @@ int cedrus_dec_format_picture_configure(struct cedrus_context *ctx)
 	u32 value;
 
 	switch (pix_format->pixelformat) {
+#ifdef V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT
+	case V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT:
+	case V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT:
+		/* Format is already configured in VE_MODE_REG. */
+		break;
+#endif
 	case V4L2_PIX_FMT_NV12:
 	case V4L2_PIX_FMT_NV21:
 	case V4L2_PIX_FMT_YUV420:
